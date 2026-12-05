@@ -1,0 +1,734 @@
+#!/usr/bin/python3
+# Cheip Web: the page engine of the Cheip OS browser. The bar, the tabs, the
+# address field and the keyboard are the shell's own (native, fluid); this
+# process only shows the page (WebKit) and is driven over a socket:
+#   $XDG_RUNTIME_DIR/cheip-web.sock, one JSON object per line both ways.
+# Shell -> engine: {"go": text} {"back":1} {"forward":1} {"reload":1}
+#   {"stop":1} {"new_tab": text} {"select": i} {"close": i} {"lite": bool}
+# Engine -> shell: {"state": {...}} after every change.
+# Lite (default): ads and trackers blocked, no autoplay, the light search
+# page. The Lumia 735 has 738 MB of RAM and a 1.2 GHz CPU.
+import json
+import os
+import socket
+import sys
+
+os.environ.setdefault("GTK_A11Y", "none")
+os.environ.setdefault("NO_AT_BRIDGE", "1")
+# the shell's keyboard is the input method (text-input-v3): it opens by itself
+# on a text field of the page
+os.environ.setdefault("GTK_IM_MODULE", "wayland")
+DATA_HOME = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+GPU_FILE = os.path.join(DATA_HOME, "cheip-web", "gpu")
+# set while a GPU start has not shown a page yet: still there at the next
+# start means the GPU run died, and the browser goes back to the CPU
+GPU_TRYING = os.path.join(DATA_HOME, "cheip-web", "gpu-trying")
+# The GPU path is on by default since 0.6.26: tried on the Lumia 735 with
+# 128 to 192 MB of graphics memory, scrolling was smoother than on the CPU.
+# A GPU start that never shows a page goes back to the CPU by itself
+GPU_DEFAULT = True
+
+
+def gpu_wanted():
+    # the shell must show GPU buffers as textures (CHEIP_WL_GPU=1, set by
+    # the shell) and the GPU must be up (render node from cheip-gpu)
+    if os.environ.get("CHEIP_WL_GPU") != "1" or not os.path.exists("/dev/dri/renderD128"):
+        return False
+    if os.path.exists(GPU_TRYING):
+        # the last GPU start never showed a page: back to the CPU for good
+        # (the option is off again in the settings)
+        print("cheip-web: the last GPU start failed, drawing on the CPU", file=sys.stderr)
+        try:
+            os.unlink(GPU_TRYING)
+            with open(GPU_FILE, "w") as f:
+                f.write("0")
+        except OSError:
+            pass
+        return False
+    # the settings switch: "1" on, "0" off, no file: the default
+    try:
+        with open(GPU_FILE) as f:
+            return f.read().strip() != "0"
+    except OSError:
+        return GPU_DEFAULT
+
+
+GPU = gpu_wanted()
+if GPU:
+    # GTK draws with GL and hands the page over as GPU buffers (dmabuf) the
+    # shell shows without a copy: no software renderer forced on us, no
+    # Vulkan (the Adreno 305 has none)
+    os.environ.pop("GSK_RENDERER", None)
+    os.environ["GDK_DISABLE"] = "vulkan"
+    # page tiles painted on the CPU threads (as on the CPU path, known to
+    # work on this GPU), composited and scrolled on the GPU: scrolling moves
+    # textures instead of copying the page
+    os.environ.setdefault("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1")
+    try:
+        os.makedirs(os.path.dirname(GPU_TRYING), exist_ok=True)
+        open(GPU_TRYING, "w").close()
+    except OSError:
+        pass
+else:
+    # CPU drawing into shared memory: the shell copies only the damaged
+    # rectangles of each frame
+    os.environ.setdefault("GSK_RENDERER", "cairo")
+    os.environ.setdefault("GDK_DISABLE", "gl,vulkan")
+# page painting on three of the four cores (WebKit's Skia CPU painter), the
+# fourth stays free for the shell and touch
+os.environ.setdefault("WEBKIT_SKIA_CPU_PAINTING_THREADS", "3")
+# videos (YouTube): GStreamer scans its plugins in the web process itself.
+# Its helper program cannot run inside WebKit's sandbox ("External plugin
+# loader failed"), so no decoder was found and videos never opened (05/12)
+os.environ.setdefault("GST_REGISTRY_FORK", "no")
+
+
+def mem_total_mb():
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError):
+        pass
+    return 4096
+
+
+LOW_MEMORY = mem_total_mb() < 1024
+# started ahead of time by the shell: no page until the browser is opened
+STANDBY = os.environ.get("CHEIP_WEB_STANDBY") == "1"
+
+import gi
+
+try:
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("WebKit", "6.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk, WebKit  # noqa: E402
+except (ImportError, ValueError) as e:
+    print("cheip-web:", e, file=sys.stderr)
+    sys.exit(1)
+
+HOME = "https://html.duckduckgo.com/html/"
+SEARCH_LITE = "https://html.duckduckgo.com/html/?q="
+SEARCH_FULL = "https://duckduckgo.com/?q="
+# The user agent of Chrome on an Android phone, word for word: sites check
+# for it to send their phone pages (an unknown name got desktop pages and
+# "browser not supported", 04/12)
+UA = (
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+)
+DATA = os.path.join(GLib.get_user_data_dir(), "cheip-web")
+CACHE = os.path.join(GLib.get_user_cache_dir(), "cheip-web")
+SELECT_JS = r"""
+(function () {
+  if (window.__cheipSel) return; window.__cheipSel = 1;
+  var timer = null, sx = 0, sy = 0, on = false, base = null, last = null;
+  function post(m) {
+    try { window.webkit.messageHandlers.cheip.postMessage(JSON.stringify(m)); } catch (e) {}
+  }
+  function rangeAt(x, y) { return document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null; }
+  function editable(el) { return el && el.closest && el.closest("input,textarea,select,[contenteditable],[contenteditable=true]"); }
+  document.addEventListener("touchstart", function (e) {
+    clearTimeout(timer);
+    if (e.touches.length !== 1) return;
+    var p = e.touches[0]; sx = p.clientX; sy = p.clientY; on = false;
+    timer = setTimeout(function () {
+      if (editable(document.elementFromPoint(sx, sy))) return;
+      var r = rangeAt(sx, sy); if (!r) return;
+      var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+      s.modify("move", "backward", "word"); s.modify("extend", "forward", "word");
+      var t = String(s); if (!t.trim()) { s.removeAllRanges(); return; }
+      base = [s.anchorNode, s.anchorOffset]; on = true; last = t;
+      post({ sel: t });
+    }, 450);
+  }, { passive: true });
+  document.addEventListener("touchmove", function (e) {
+    var p = e.touches[0];
+    if (!on) {
+      if (Math.abs(p.clientX - sx) > 10 || Math.abs(p.clientY - sy) > 10) clearTimeout(timer);
+      return;
+    }
+    e.preventDefault();
+    var r = rangeAt(p.clientX, p.clientY); if (!r || !base) return;
+    var s = window.getSelection();
+    try { s.setBaseAndExtent(base[0], base[1], r.startContainer, r.startOffset); } catch (x) { return; }
+    var t = String(s); if (t !== last) { last = t; post({ sel: t }); }
+  }, { passive: false });
+  document.addEventListener("touchend", function () {
+    clearTimeout(timer);
+    if (on) { on = false; post({ sel: String(window.getSelection()), done: 1 }); }
+  }, { passive: true });
+  document.addEventListener("selectionchange", function () {
+    if (on) return;
+    var t = String(window.getSelection());
+    if (t !== last) { last = t; post({ sel: t }); }
+  });
+})();
+"""
+DOWNLOADS = os.path.join(os.path.expanduser("~"), "Downloads")
+SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "cheip-web.sock")
+# As many tabs as you like, like Chrome: only the last pages stay loaded in
+# memory, the others keep their address and title and load again when you go
+# back to them. Tabs survive a restart of the browser. On the Lumia (738 MB)
+# only the page on screen stays loaded: a second live page is a second web
+# process, around 100 MB, and swapping it made the whole phone slow
+LIVE_TABS = 1 if LOW_MEMORY else 2
+TABS_FILE = os.path.join(DATA, "tabs.json")
+
+# Lite: the biggest ad and tracking networks. Each one is scripts,
+# frames and pictures the phone does not download, parse or draw
+BLOCK = [
+    "doubleclick.net", "googlesyndication.com", "googleadservices.com", "google-analytics.com",
+    "googletagmanager.com", "googletagservices.com", "adservice.google.", "pagead2.",
+    "amazon-adsystem.com", "adnxs.com", "criteo.com", "criteo.net", "taboola.com", "outbrain.com",
+    "scorecardresearch.com", "quantserve.com", "moatads.com", "rubiconproject.com", "pubmatic.com",
+    "openx.net", "casalemedia.com", "adsrvr.org", "smartadserver.com", "teads.tv", "yieldmo.com",
+    "facebook.net", "connect.facebook.net", "hotjar.com", "mixpanel.com", "segment.io",
+    "branch.io", "adform.net", "bidswitch.net", "3lift.com", "sharethrough.com", "media.net",
+    "zemanta.com", "mgid.com", "revcontent.com", "adcolony.com", "applovin.com", "unityads.",
+    "chartbeat.com", "newrelic.com", "nr-data.net", "optimizely.com", "crwdcntrl.net",
+    "everesttech.net", "demdex.net", "omtrdc.net", "2mdn.net", "imasdk.googleapis.com",
+    "ads.yahoo.com", "advertising.com", "adition.com", "seedtag.com", "onetag-sys.com",
+]
+
+
+def rules():
+    r = []
+    for d in BLOCK:
+        pat = d.replace(".", "\\.")
+        r.append({"trigger": {"url-filter": "^https?://([^/]*\\.)?" + pat, "load-type": ["third-party"]},
+                  "action": {"type": "block"}})
+    # cookie banners: hide the most common ones instead of drawing them
+    r.append({"trigger": {"url-filter": ".*"}, "action": {"type": "css-display-none", "selector":
+              "#onetrust-banner-sdk, #CybotCookiebotDialog, .qc-cmp2-container, #didomi-host, "
+              ".fc-consent-root, #cookie-law-info-bar, .cc-window, #usercentrics-root, "
+              ".adsbygoogle, ins.adsbygoogle, [id^=google_ads_iframe], .ad-slot, .advertisement"}})
+    return json.dumps(r)
+
+
+def to_url(text, lite):
+    t = (text or "").strip()
+    if not t:
+        return HOME
+    if "://" in t or t.startswith("about:"):
+        return t
+    if " " not in t and "." in t:
+        return "https://" + t
+    return (SEARCH_LITE if lite else SEARCH_FULL) + GLib.uri_escape_string(t, None, True)
+
+
+class Tab:
+    def __init__(self, url):
+        self.url = url
+        self.title = ""
+        self.view = None
+
+
+class Engine(Gtk.ApplicationWindow):
+    def __init__(self, app, url):
+        super().__init__(application=app, title="Browser")
+        self.set_default_size(360, 560)
+        self.set_decorated(False)
+        self.lite = True
+        self.filter = None
+        self.clients = []
+        mps = self.memory_pressure()
+        if mps is not None:
+            try:
+                # must come before the first network session
+                WebKit.NetworkSession.set_memory_pressure_settings(mps)
+            except (AttributeError, TypeError) as e:
+                print("cheip-web: network memory settings", e, file=sys.stderr)
+        self.session = WebKit.NetworkSession.new(DATA, CACHE)
+        # downloads go to the Downloads folder of Cheip OS (Files shows it),
+        # the shell says when they start and when they are done
+        self.session.connect("download-started", self.on_download)
+        # Cookies kept on disk: logins and "accept cookies" choices stay
+        # after the browser closes (they lived only in memory, YouTube asked
+        # every time, 04/12). Third party cookies are refused instead of
+        # tracking prevention, which also threw away the consent cookies
+        try:
+            cm = self.session.get_cookie_manager()
+            os.makedirs(DATA, exist_ok=True)
+            cm.set_persistent_storage(os.path.join(DATA, "cookies.sqlite"), WebKit.CookiePersistentStorage.SQLITE)
+            cm.set_accept_policy(WebKit.CookieAcceptPolicy.NO_THIRD_PARTY)
+        except (AttributeError, TypeError, GLib.Error) as e:
+            print("cheip-web: cookies", e, file=sys.stderr)
+        self.session.set_itp_enabled(False)
+        # site icons, for "Add to home screen"
+        try:
+            self.session.get_website_data_manager().set_favicons_enabled(True)
+        except (AttributeError, TypeError) as e:
+            print("cheip-web: favicons", e, file=sys.stderr)
+        self.ctx = None
+        if mps is not None:
+            try:
+                self.ctx = WebKit.WebContext(memory_pressure_settings=mps)
+            except (TypeError, ValueError) as e:
+                print("cheip-web: web memory settings", e, file=sys.stderr)
+        if self.ctx is None:
+            self.ctx = WebKit.WebContext.get_default()
+        self.ctx.set_cache_model(WebKit.CacheModel.DOCUMENT_BROWSER)
+        self.ucm = WebKit.UserContentManager()
+        # Text selection by touch, as on Android: hold a word to select it,
+        # keep the finger down and move to select more. The page tells the
+        # shell what is selected, the shell shows Copy, Select all, Search
+        self.ucm.add_script(WebKit.UserScript.new(SELECT_JS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                                                  WebKit.UserScriptInjectionTime.END, None, None))
+        try:
+            self.ucm.register_script_message_handler("cheip", None)
+        except TypeError:
+            self.ucm.register_script_message_handler("cheip")
+        self.ucm.connect("script-message-received::cheip", self.on_page_message)
+        self.last_sel = ""
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self.set_child(self.stack)
+        self.tabs = []
+        self.cur = 0
+        self.load_filter()
+        # the tabs of last time, then the link that opened us (if any)
+        try:
+            with open(TABS_FILE) as f:
+                saved = json.load(f)
+            for t in saved.get("tabs", []):
+                tab = Tab(t.get("url") or HOME)
+                tab.title = t.get("title", "")
+                self.tabs.append(tab)
+            self.cur = min(int(saved.get("cur", 0)), max(len(self.tabs) - 1, 0))
+        except (OSError, ValueError):
+            pass
+        # Standby (started by the shell ahead of time): GTK and WebKit are
+        # loaded and the window is there, but no page and no web process
+        # until the browser is opened ({"wake":1} or any command). Opening
+        # the browser is then as quick as a built-in app
+        self.asleep = STANDBY and not url
+        if self.asleep:
+            if not self.tabs:
+                self.tabs.append(Tab(HOME))
+            blank = Gtk.Box()
+            blank.add_css_class("background")
+            self.stack.add_child(blank)
+        elif url or not self.tabs:
+            self.new_tab(url or HOME)
+        else:
+            self.show_tab(self.cur)
+        self.serve()
+
+    # ---- memory ----
+    @staticmethod
+    def memory_pressure():
+        """WebKit frees caches by itself as a process grows: from about 105
+        MB (conservative: dead resources, unused decoded images) and harder
+        from 160 MB (strict), checked every 10 s instead of every 30. WebKit
+        sizes these from the whole RAM otherwise, far too late on 738 MB.
+        Nothing is ever killed (no kill threshold)"""
+        if not LOW_MEMORY:
+            return None
+        try:
+            m = WebKit.MemoryPressureSettings.new()
+            m.set_memory_limit(320)
+            m.set_conservative_threshold(0.33)
+            m.set_strict_threshold(0.5)
+            m.set_poll_interval(10.0)
+            return m
+        except (AttributeError, TypeError, GLib.Error) as e:
+            print("cheip-web: memory settings", e, file=sys.stderr)
+            return None
+
+    # ---- content blocking (Lite) ----
+    def load_filter(self):
+        store = WebKit.UserContentFilterStore.new(os.path.join(CACHE, "filters"))
+        data = GLib.Bytes.new(rules().encode())
+
+        def done(st, res):
+            try:
+                self.filter = st.save_finish(res)
+                self.apply_lite()
+            except GLib.Error as e:
+                print("cheip-web: filter", e, file=sys.stderr)
+        store.save("cheip-lite-1", data, None, done)
+
+    def apply_lite(self):
+        self.ucm.remove_all_filters()
+        if self.lite and self.filter is not None:
+            self.ucm.add_filter(self.filter)
+        for t in self.tabs:
+            if t.view is not None:
+                s = t.view.get_settings()
+                s.set_media_playback_requires_user_gesture(self.lite)
+
+    # ---- tabs ----
+    def on_page_message(self, ucm, value):
+        try:
+            m = json.loads(value.to_string())
+        except (ValueError, AttributeError):
+            return
+        sel = str(m.get("sel", ""))[:2000]
+        if sel != self.last_sel or m.get("done"):
+            self.last_sel = sel
+            self.send({"selection": sel})
+
+    def make_view(self):
+        v = WebKit.WebView(network_session=self.session, web_context=self.ctx, user_content_manager=self.ucm)
+        s = v.get_settings()
+        s.set_user_agent(UA)
+        s.set_enable_smooth_scrolling(False)
+        s.set_enable_back_forward_navigation_gestures(False)
+        s.set_enable_webgl(False)
+        s.set_enable_webaudio(False)
+        s.set_enable_media_stream(False)
+        s.set_enable_developer_extras(False)
+        s.set_enable_page_cache(False)
+        s.set_enable_dns_prefetching(True)
+        s.set_media_playback_requires_user_gesture(self.lite)
+        s.set_hardware_acceleration_policy(WebKit.HardwareAccelerationPolicy.ALWAYS if GPU else WebKit.HardwareAccelerationPolicy.NEVER)
+        v.set_vexpand(True)
+        v.set_hexpand(True)
+        v.connect("notify::uri", self.changed)
+        v.connect("notify::title", self.changed)
+        v.connect("notify::estimated-load-progress", self.changed)
+        v.connect("notify::is-loading", self.changed)
+        v.connect("create", self.on_create)
+        v.connect("load-changed", self.on_load)
+        v.connect("run-file-chooser", self.on_file_chooser)
+        # the desktop right-click menu makes no sense under a finger: the
+        # shell shows Copy and the rest for a selection instead
+        v.connect("context-menu", lambda *a: True)
+        return v
+
+    def on_load(self, view, event):
+        # every page starts at 100%: a zoom level left by a key or a site
+        # made DuckDuckGo and the next sites huge (04/12). Pinch zoom is a
+        # page scale, not this, so it is not undone
+        if event == WebKit.LoadEvent.COMMITTED and abs(view.get_zoom_level() - 1.0) > 0.01:
+            view.set_zoom_level(1.0)
+        # a page shown with the GPU: the GPU start worked
+        if GPU and event == WebKit.LoadEvent.FINISHED:
+            gpu_ok()
+
+    def ensure_view(self, i):
+        t = self.tabs[i]
+        if t.view is None:
+            t.view = self.make_view()
+            self.stack.add_child(t.view)
+            t.view.load_uri(t.url)
+        # keep only the most recent pages alive
+        alive = [k for k, x in enumerate(self.tabs) if x.view is not None and k != i]
+        while len(alive) >= LIVE_TABS:
+            k = alive.pop(0)
+            x = self.tabs[k]
+            x.url = x.view.get_uri() or x.url
+            self.stack.remove(x.view)
+            x.view = None
+        return t.view
+
+    def show_tab(self, i):
+        self.cur = max(0, min(i, len(self.tabs) - 1))
+        v = self.ensure_view(self.cur)
+        self.stack.set_visible_child(v)
+        v.grab_focus()
+        self.changed()
+
+    def new_tab(self, url):
+        self.tabs.append(Tab(to_url(url, self.lite)))
+        self.show_tab(len(self.tabs) - 1)
+
+    def close_tab(self, i):
+        if not (0 <= i < len(self.tabs)):
+            return
+        t = self.tabs.pop(i)
+        if t.view is not None:
+            self.stack.remove(t.view)
+        if not self.tabs:
+            self.tabs.append(Tab(HOME))
+        nxt = self.cur if i > self.cur else max(self.cur - 1, 0)
+        self.show_tab(min(nxt, len(self.tabs) - 1))
+
+    def view(self):
+        return self.ensure_view(self.cur)
+
+    def on_create(self, view, action):
+        req = action.get_request()
+        if req is not None:
+            self.new_tab(req.get_uri())
+        return None
+
+    # ---- downloads ----
+    # The shell asks where it goes (its own picker on the Cheip OS folders);
+    # with no shell listening, or no answer in a minute, it goes to Downloads
+    def on_download(self, session, download):
+        self.ask_seq = getattr(self, "ask_seq", 0) + 1
+        aid = self.ask_seq
+        if not hasattr(self, "asking"):
+            self.asking = {}
+
+        def place(d, folder, name):
+            os.makedirs(folder, exist_ok=True)
+            base = os.path.basename(name or "download") or "download"
+            stem, ext = os.path.splitext(base)
+            path = os.path.join(folder, base)
+            n = 1
+            while os.path.exists(path):
+                path = os.path.join(folder, f"{stem} ({n}){ext}")
+                n += 1
+            d.set_destination(path)
+            self.send({"download": {"name": os.path.basename(path), "done": False}})
+
+        def destination(d, name):
+            if not self.clients:
+                place(d, DOWNLOADS, name)
+                return True
+            self.asking[aid] = (d, name)
+            self.send({"ask_dest": {"id": aid, "name": os.path.basename(name or "download")}})
+
+            def too_late():
+                if aid in self.asking:
+                    dd, nn = self.asking.pop(aid)
+                    place(dd, DOWNLOADS, nn)
+                return False
+            GLib.timeout_add_seconds(60, too_late)
+            return True
+
+        def finished(d):
+            dest = d.get_destination() or ""
+            if dest.startswith("file://"):
+                dest = GLib.filename_from_uri(dest)[0]
+            if dest:
+                self.send({"download": {"name": os.path.basename(dest), "path": dest, "done": True}})
+
+        def failed(d, err):
+            msg = str(err.message if hasattr(err, "message") else err)[:80]
+            if "cancel" not in msg.lower():
+                self.send({"download": {"name": "", "failed": msg}})
+
+        download.connect("decide-destination", destination)
+        download.connect("finished", finished)
+        download.connect("failed", failed)
+        self.place = place
+
+    def answer_dest(self, m):
+        aid = int(m.get("id", 0))
+        if aid not in getattr(self, "asking", {}):
+            return
+        d, name = self.asking.pop(aid)
+        folder = m.get("folder")
+        home = os.path.expanduser("~")
+        if folder and os.path.realpath(folder).startswith(home + os.sep):
+            self.place(d, folder, name)
+        else:
+            d.cancel()
+
+    # ---- uploads: a site asks for files, the shell's picker answers ----
+    def on_file_chooser(self, view, request):
+        self.pick_seq = getattr(self, "pick_seq", 0) + 1
+        if not self.clients:
+            return False
+        self.picking = (self.pick_seq, request)
+        self.send({"pick": {"id": self.pick_seq, "multiple": bool(request.get_select_multiple())}})
+        return True
+
+    def answer_pick(self, m):
+        cur = getattr(self, "picking", None)
+        if not cur or cur[0] != int(m.get("id", 0)):
+            return
+        self.picking = None
+        files = [f for f in (m.get("files") or []) if isinstance(f, str) and os.path.isfile(f)]
+        if files:
+            cur[1].select_files(files)
+        else:
+            cur[1].cancel()
+
+    # ---- state to the shell ----
+    def state(self):
+        v = self.tabs[self.cur].view
+        tabs = []
+        for t in self.tabs:
+            if t.view is not None:
+                t.url = t.view.get_uri() or t.url
+                t.title = t.view.get_title() or t.title
+            tabs.append({"title": t.title or t.url, "url": t.url})
+        uri = (v.get_uri() if v else None) or self.tabs[self.cur].url
+        return {
+            "url": uri,
+            "title": (v.get_title() if v else "") or "",
+            "progress": v.get_estimated_load_progress() if v else 1.0,
+            "loading": bool(v and v.is_loading()),
+            "can_back": bool(v and v.can_go_back()),
+            "can_forward": bool(v and v.can_go_forward()),
+            "secure": uri.startswith("https://"),
+            "tabs": tabs,
+            "cur": self.cur,
+            "lite": self.lite,
+        }
+
+    def changed(self, *_):
+        st = self.state()
+        self.send({"state": st})
+        # remember the tabs (not while a page is still loading: fewer writes)
+        if not st["loading"]:
+            try:
+                os.makedirs(DATA, exist_ok=True)
+                with open(TABS_FILE + ".tmp", "w") as f:
+                    json.dump({"tabs": st["tabs"], "cur": st["cur"]}, f)
+                os.replace(TABS_FILE + ".tmp", TABS_FILE)
+            except OSError:
+                pass
+
+    def send(self, obj):
+        line = (json.dumps(obj) + "\n").encode()
+        for c in list(self.clients):
+            try:
+                c.sendall(line)
+            except OSError:
+                self.clients.remove(c)
+
+    # ---- commands from the shell ----
+    def serve(self):
+        try:
+            os.unlink(SOCK)
+        except FileNotFoundError:
+            pass
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(SOCK)
+        self.srv.listen(4)
+        self.srv.setblocking(False)
+        GLib.io_add_watch(self.srv.fileno(), GLib.IO_IN, self.on_accept)
+
+    def on_accept(self, *_):
+        try:
+            c, _ = self.srv.accept()
+        except OSError:
+            return True
+        c.setblocking(False)
+        self.clients.append(c)
+        buf = bytearray()
+
+        def on_data(fd, cond):
+            try:
+                d = c.recv(65536)
+            except BlockingIOError:
+                return True
+            except OSError:
+                d = b""
+            if not d:
+                if c in self.clients:
+                    self.clients.remove(c)
+                c.close()
+                return False
+            buf.extend(d)
+            while b"\n" in buf:
+                i = buf.index(b"\n")
+                line = bytes(buf[:i])
+                del buf[: i + 1]
+                try:
+                    self.command(json.loads(line))
+                except Exception as e:  # a bad line never stops the browser
+                    print("cheip-web: command", e, file=sys.stderr)
+            return True
+        GLib.io_add_watch(c.fileno(), GLib.IO_IN | GLib.IO_HUP, on_data)
+        self.changed()
+        return True
+
+    def command(self, m):
+        if self.asleep:
+            self.asleep = False
+            if not any(k in m for k in ("go", "new_tab", "select")):
+                self.show_tab(self.cur)
+        if "wake" in m:
+            self.changed()
+            return
+        v = self.view()
+        if "go" in m:
+            v.load_uri(to_url(m["go"], self.lite))
+            v.grab_focus()
+        elif "back" in m:
+            if v.can_go_back():
+                v.go_back()
+        elif "forward" in m:
+            if v.can_go_forward():
+                v.go_forward()
+        elif "copy" in m:
+            v.execute_editing_command(WebKit.EDITING_COMMAND_COPY)
+            v.evaluate_javascript("window.getSelection().removeAllRanges()", -1, None, None, None, None, None)
+        elif "select_all" in m:
+            v.execute_editing_command(WebKit.EDITING_COMMAND_SELECT_ALL)
+            v.evaluate_javascript("window.webkit.messageHandlers.cheip.postMessage(JSON.stringify({sel: String(window.getSelection())}))", -1, None, None, None, None, None)
+        elif "unselect" in m:
+            v.evaluate_javascript("window.getSelection().removeAllRanges()", -1, None, None, None, None, None)
+        elif "reload" in m:
+            v.reload()
+        elif "stop" in m:
+            v.stop_loading()
+        elif "new_tab" in m:
+            self.new_tab(m["new_tab"] or HOME)
+        elif "select" in m:
+            self.show_tab(int(m["select"]))
+        elif "close" in m:
+            self.close_tab(int(m["close"]))
+        elif "lite" in m:
+            self.lite = bool(m["lite"])
+            self.apply_lite()
+            v.reload()
+        elif "picked" in m:
+            self.answer_pick(m["picked"])
+        elif "dest" in m:
+            self.answer_dest(m["dest"])
+        elif "save_icon" in m:
+            # Add to home screen: the page's own icon as a PNG for the shell
+            path = str(m["save_icon"])
+            try:
+                tex = v.get_favicon()
+                if tex is not None:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    tex.save_to_png(path)
+            except (AttributeError, GLib.Error, OSError) as e:
+                print("cheip-web: icon", e, file=sys.stderr)
+        self.changed()
+
+
+def gpu_ok(*_):
+    try:
+        os.unlink(GPU_TRYING)
+    except OSError:
+        pass
+    return False
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="org.cheipos.Web", flags=Gio.ApplicationFlags.HANDLES_OPEN)
+        self.url = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        st = Gtk.Settings.get_default()
+        try:
+            st.set_property("gtk-interface-color-scheme", Gtk.InterfaceColorScheme.DARK)
+        except Exception:
+            st.set_property("gtk-application-prefer-dark-theme", True)
+
+    def do_activate(self):
+        win = self.get_active_window()
+        if win is None:
+            win = Engine(self, self.url)
+            if GPU:
+                # alive with a window for half a minute counts as working
+                # too (a page that never finishes loading is not the GPU)
+                GLib.timeout_add_seconds(30, gpu_ok)
+        elif self.url:
+            win.new_tab(self.url)
+        win.present()
+
+    def do_open(self, files, n, hint):
+        # a link from another app: a new tab in the open browser
+        self.url = files[0].get_uri() if files else None
+        self.do_activate()
+
+
+if __name__ == "__main__":
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    app = App()
+    sys.exit(app.run([sys.argv[0]] + args[:1]))

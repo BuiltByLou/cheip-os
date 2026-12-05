@@ -1,0 +1,59 @@
+#!/bin/sh
+# Keeps the Lumia boot files right after any package change.
+#
+# postmarketOS regenerates /boot (boot-deploy) whenever the kernel, the
+# initramfs modules or eudev change: it puts back the stock device tree and an
+# extlinux.conf with "fdtdir". On a Lumia that boots one core, no GPU, no
+# Wi-Fi and a black or green screen (0.4.81 OTA). The patched device tree
+# (SMP parking protocol, GPU, Wi-Fi, CPU speeds) is saved at every boot while
+# it is right, and put back here.
+DTB=qcom-msm8926-microsoft-superman-lte.dtb
+B=/boot
+SAVE=/var/lib/cheip/superman-patched.dtb
+mkdir -p /var/lib/cheip
+[ -d "$B/extlinux" ] || exit 0
+patched() { grep -q mppark "$1" 2>/dev/null; }
+if [ -s "$B/$DTB" ] && patched "$B/$DTB"; then
+	cmp -s "$B/$DTB" "$SAVE" || cp "$B/$DTB" "$SAVE"
+else
+	# Stock device tree (a new kernel or a regenerated /boot): patch this one,
+	# it matches the kernel now installed; the saved copy only if that fails
+	if [ -s "$B/$DTB" ] && python3 /usr/libexec/cheip/dtb-lumia.py "$B/$DTB" /tmp/cheip-dtb.new >/dev/null 2>&1 && patched /tmp/cheip-dtb.new; then
+		cp /tmp/cheip-dtb.new "$B/$DTB" && cp /tmp/cheip-dtb.new "$SAVE" && echo "cheip-bootfix: Lumia device tree put back (patched)"
+	elif [ -s "$SAVE" ] && patched "$SAVE"; then
+		cp "$SAVE" "$B/$DTB" && echo "cheip-bootfix: Lumia device tree put back (saved copy)"
+	fi
+	rm -f /tmp/cheip-dtb.new
+fi
+# Accelerometer by the name its driver knows (0.6.22): trees patched before
+# kept "kionix,kx022-1020" first and auto-rotate never found the sensor
+if [ -s "$B/$DTB" ] && patched "$B/$DTB" && grep -q "kionix,kx022-1020" "$B/$DTB"; then
+	if dtc -q -I dtb -O dts "$B/$DTB" 2>/dev/null \
+		| sed 's/compatible = "kionix,kx022-1020", "kionix,kx023-1025";/compatible = "kionix,kx023-1025";/; s/compatible = "kionix,kx022-1020";/compatible = "kionix,kx023-1025";/' \
+		| dtc -q -I dts -O dtb -o /tmp/cheip-dtb.acc - 2>/dev/null && patched /tmp/cheip-dtb.acc; then
+		cp /tmp/cheip-dtb.acc "$B/$DTB" && cp /tmp/cheip-dtb.acc "$SAVE" && echo "cheip-bootfix: accelerometer name fixed"
+	fi
+	rm -f /tmp/cheip-dtb.acc
+fi
+E="$B/extlinux/extlinux.conf"
+if [ -f "$E" ] && grep -q "fdtdir" "$E"; then
+	sed -i -e "s|^\(\s*\)fdtdir .*|\1fdt /$DTB|" "$E"
+	echo "cheip-bootfix: extlinux.conf put back"
+fi
+# Kernel command line: boot logo, or verbose text (see cheip-cmdline)
+sh "$(dirname "$0")/cheip-cmdline" "$E"
+# Boot logo: the Cheip theme, set in plymouthd.conf directly
+# (plymouth-set-default-theme is a bash script and there is no bash: 0.4.90
+# kept the stock triangle). mkinitfs copies /etc/plymouth into the initramfs
+C=/etc/plymouth/plymouthd.conf
+if [ -d /usr/share/plymouth/themes/cheip ] && ! grep -q "^Theme=cheip" "$C" 2>/dev/null && [ -z "$CHEIP_NO_MKINITFS" ]; then
+	mkdir -p /etc/plymouth
+	printf '# Cheip OS boot logo (cheip-bootfix)\n[Daemon]\nTheme=cheip\n' > "$C"
+	if command -v mkinitfs >/dev/null && CHEIP_NO_MKINITFS=1 mkinitfs >/dev/null 2>&1; then
+		echo "cheip-bootfix: boot logo set"
+		# mkinitfs runs boot-deploy again: put the Lumia files back once more
+		CHEIP_NO_MKINITFS=1 sh "$0" >/dev/null 2>&1
+	fi
+fi
+sync
+exit 0

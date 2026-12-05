@@ -1,0 +1,356 @@
+import { Theme } from "theme.slint";
+import { Msg, Phone, Shell, ThreadRow } from "data.slint";
+import { Icon, Icons, StatusBar, RoundButton, Title, Avatar, Field, Fab, EmptyState, AppGear, PillButton } from "components.slint";
+
+// One conversation in the list: avatar, name (bold when unread), last text, count.
+// A long press asks to delete it
+component ThreadItem inherits Rectangle {
+    in property <ThreadRow> t;
+    in property <int> hue;
+    in property <bool> first;
+    in property <bool> last;
+    callback open();
+    callback long-pressed();
+    property <bool> long: false;
+    property <bool> unread: root.t.unread > 0;
+    height: 76px;
+    border-top-left-radius: root.first ? 28px : 6px;
+    border-top-right-radius: root.first ? 28px : 6px;
+    border-bottom-left-radius: root.last ? 28px : 6px;
+    border-bottom-right-radius: root.last ? 28px : 6px;
+    background: ta.pressed ? Theme.container-highest : root.unread ? Theme.primary-container.mix(Theme.container-high, 0.25) : Theme.container-high;
+    animate background { duration: 120ms; }
+    Avatar { x: 16px; y: 14px; initial: root.t.initial; size: 48px; hue: root.hue; }
+    wt := Text {
+        x: root.width - self.width - 16px; y: 16px;
+        text: root.t.when; color: root.unread ? Theme.primary : Theme.on-surface-variant;
+        font-family: Theme.body; font-size: 12px; font-weight: root.unread ? 700 : 400;
+    }
+    Text {
+        x: 78px; y: 14px; width: root.width - 78px - wt.width - 24px;
+        text: root.t.name; overflow: elide;
+        color: root.unread ? Theme.on-primary-container : Theme.on-surface;
+        font-family: Theme.body; font-size: 16px; font-weight: root.unread ? 700 : 500;
+    }
+    Text {
+        x: 78px; y: 40px; width: root.width - 78px - (root.unread ? 50px : 16px);
+        text: root.t.last; overflow: elide;
+        color: root.unread ? Theme.on-surface : Theme.on-surface-variant;
+        font-family: Theme.body; font-size: 14px; font-weight: root.unread ? 600 : 400;
+    }
+    if root.unread: Rectangle {
+        x: root.width - 16px - self.width; y: 40px; height: 22px; width: max(22px, uc.preferred-width + 12px); border-radius: 11px; background: Theme.primary;
+        uc := Text { text: root.t.unread > 99 ? "99+" : root.t.unread; color: Theme.on-primary; font-family: Theme.body; font-size: 11px; font-weight: 700; }
+    }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { root.long = false; } }
+        clicked => { if (!root.long) { root.open(); } }
+    }
+    Timer {
+        interval: 500ms; running: ta.pressed && !root.long;
+        triggered => { root.long = true; Shell.haptic(); root.long-pressed(); }
+    }
+}
+
+export component MessagesApp inherits Rectangle {
+    background: Theme.surface;
+    property <bool> composing: false;
+    property <string> to-number;
+    property <bool> in-thread: Msg.open-number != "" || root.composing;
+    // "To" holds a number (no letters): offer to write to it directly
+    property <bool> typed-number: root.to-number != "" && root.to-number.to-lowercase() == root.to-number.to-uppercase();
+    property <bool> searching: false;
+    // the conversation waiting for "Delete?" ("" none)
+    property <string> confirm-number;
+    property <string> confirm-name;
+
+    StatusBar { y: 0; width: parent.width; }
+    // landscape and tablets: conversations on the left, the open one beside
+    property <bool> wide: root.width >= 540px && root.width > root.height * 1.05;
+    property <length> lw: min(380px, root.width * 0.45);
+
+    if root.wide && !root.in-thread: Rectangle {
+        x: root.lw; width: root.width - root.lw;
+        Icon { y: parent.height / 2 - 60px; d: Icons.message-f; size: 56px; tint: Theme.container-highest; }
+        Text { y: parent.height / 2 + 10px; width: parent.width; text: "Pick a conversation"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; horizontal-alignment: center; }
+    }
+    if root.wide: Rectangle { x: root.lw - 1px; y: 28px; width: 1px; height: parent.height - 28px; background: Theme.container-high; }
+
+    // Elenco conversazioni
+    list := Rectangle {
+        width: root.wide ? root.lw : root.width;
+        x: root.in-thread && !root.wide ? -root.width * 0.25 : 0px;
+        opacity: root.in-thread && !root.wide ? 0 : 1;
+        animate x { duration: 380ms; easing: Theme.ease; }
+        animate opacity { duration: 240ms; }
+        if !root.searching: Text {
+            x: 24px; y: 40px; width: list.width - 24px - 112px; overflow: elide;
+            text: "Messages";
+            color: Theme.on-surface; font-family: Theme.display; font-size: list.width < 300px ? 26px : 30px; font-weight: 500;
+        }
+        if !root.searching: RoundButton {
+            x: list.width - 108px; y: 38px; icon: Icons.search;
+            clicked => { root.searching = true; }
+        }
+        if !root.searching: AppGear { x: list.width - 60px; y: 38px; app: "messages"; }
+        // search: names, numbers and texts
+        if root.searching: Rectangle {
+            x: 16px; y: 36px; width: list.width - 32px; height: 52px; border-radius: 26px;
+            background: Theme.container-high;
+            RoundButton { x: 4px; y: 4px; icon: Icons.back; tint: Theme.on-surface; clicked => { root.searching = false; Msg.search(""); } }
+            if sq.text == "": Text {
+                x: 56px; height: parent.height; vertical-alignment: center;
+                text: "Search conversations"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
+            }
+            sq := TextInput {
+                x: 56px; width: parent.width - 108px; height: parent.height;
+                vertical-alignment: center; single-line: true;
+                color: Theme.on-surface; font-family: Theme.body; font-size: 16px;
+                init => { self.focus(); }
+                edited => { Msg.search(self.text); }
+            }
+            if sq.text != "": RoundButton { x: parent.width - 48px; y: 4px; icon: Icons.close; clicked => { sq.text = ""; Msg.search(""); } }
+        }
+        // Conversazioni in un gruppo di schede, angoli grandi solo agli estremi
+        tf := Flickable {
+            x: 16px; y: 96px; width: list.width - 32px; height: list.height - 96px;
+            content-height: Msg.threads.length * 78px + 96px;
+            for t[i] in Msg.threads: ThreadItem {
+                y: i * 78px; width: tf.width;
+                t: t; hue: i; first: i == 0; last: i == Msg.threads.length - 1;
+                open => { Msg.open-thread(t.number); if (root.searching) { root.searching = false; Msg.search(""); } }
+                long-pressed => { root.confirm-number = t.number; root.confirm-name = t.name; }
+            }
+        }
+        if !root.searching && !root.wide: Fab {
+            x: list.width - self.width - 20px; y: list.height - self.height - 24px;
+            icon: Icons.message; label: "Start chat";
+            clicked => { root.to-number = ""; Msg.pick-search(""); root.composing = true; }
+        }
+        if Msg.threads.length == 0 && !root.searching: EmptyState {
+            y: 96px; height: list.height - 96px - 96px;
+            icon: Icons.message; title: "No conversations yet"; hint: Msg.status != "" ? Msg.status : "Tap Start chat to write a message";
+        }
+        if Msg.threads.length == 0 && root.searching: EmptyState {
+            y: 96px; height: list.height - 96px - 96px;
+            icon: Icons.search; title: Msg.query == "" ? "Search your messages" : "No results"; hint: Msg.query == "" ? "Names, numbers and words in texts" : "Nothing matches " + Msg.query;
+        }
+    }
+
+    // landscape: bottom right, in the empty side, never over the list
+    if root.wide && !root.in-thread && !root.searching: Fab {
+        x: root.width - self.width - 28px; y: root.height - self.height - 32px;
+        icon: Icons.message; label: "Start chat";
+        clicked => { root.to-number = ""; Msg.pick-search(""); root.composing = true; }
+    }
+    // Conversazione: entra da destra
+    th := Rectangle {
+        width: root.wide ? root.width - root.lw : root.width;
+        x: root.in-thread ? (root.wide ? root.lw : 0px) : root.width;
+        visible: self.x < root.width;
+        background: Theme.surface;
+        animate x { duration: 380ms; easing: Theme.ease; }
+        // the composer grows with the text, up to five lines or so
+        property <length> comp-h: max(52px, min(132px, ci.preferred-height + 28px));
+        property <length> bar-h: self.comp-h + 24px;
+        RoundButton {
+            x: 8px; y: 30px; icon: Icons.back; outlined: false;
+            clicked => { root.composing = false; Msg.close-thread(); }
+        }
+        if !root.composing: Avatar { x: 56px; y: 32px; size: 40px; initial: Msg.open-initial; }
+        if !root.composing: VerticalLayout {
+            x: 106px; y: 28px; height: 48px; width: th.width - 106px - 104px; alignment: center; spacing: 0px;
+            Text {
+                text: Msg.open-name; overflow: elide;
+                color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: 20px;
+            }
+            if Msg.open-known: Text {
+                text: Msg.open-number; overflow: elide;
+                color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px;
+            }
+        }
+        if !root.composing: RoundButton { x: th.width - 100px; y: 30px; icon: Icons.phone; clicked => { Phone.call(Msg.open-number); } }
+        if !root.composing: RoundButton {
+            x: th.width - 54px; y: 30px; icon: Icons.trash;
+            clicked => { root.confirm-number = Msg.open-number; root.confirm-name = Msg.open-name; }
+        }
+        if root.composing: Field {
+            x: 60px; y: 30px; width: th.width - 76px;
+            text <=> root.to-number;
+            placeholder: "To: name or number";
+            edited(t) => { Msg.pick-search(t); }
+        }
+
+        flick := Flickable {
+            x: 12px; y: 84px; width: th.width - 24px; height: th.height - 84px - th.bar-h - (Msg.status != "" ? 36px : 0px);
+            content-height: col.preferred-height;
+            content-y: min(0px, self.height - col.preferred-height);
+            col := VerticalLayout {
+                width: flick.width;
+                spacing: 2px;
+                padding-bottom: 8px;
+                for m in Msg.messages: VerticalLayout {
+                    spacing: 2px;
+                    padding-bottom: m.tail ? 8px : 0px;
+                    if m.day != "": Text {
+                        height: 40px; vertical-alignment: center; horizontal-alignment: center;
+                        text: m.day; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; font-weight: 600;
+                    }
+                    HorizontalLayout {
+                        alignment: m.out ? end : start;
+                        Rectangle {
+                            max-width: flick.width * 0.8;
+                            border-radius: 20px;
+                            border-bottom-right-radius: m.out && m.tail ? 6px : 20px;
+                            border-bottom-left-radius: !m.out && m.tail ? 6px : 20px;
+                            background: m.failed ? Theme.error-container : m.out ? Theme.primary : Theme.container-high;
+                            VerticalLayout {
+                                padding-left: 14px; padding-right: 14px; padding-top: 9px; padding-bottom: 9px;
+                                Text {
+                                    text: m.text; wrap: word-wrap;
+                                    color: m.failed ? Theme.on-error-container : m.out ? Theme.on-primary : Theme.on-surface;
+                                    font-family: Theme.body; font-size: 15px;
+                                }
+                            }
+                            if m.failed: TouchArea { clicked => { Msg.retry(m.idx); } }
+                        }
+                    }
+                    // time and delivery under the last bubble of a group
+                    if m.tail: HorizontalLayout {
+                        alignment: m.out ? end : start;
+                        padding-left: 6px; padding-right: 6px; spacing: 6px;
+                        if m.failed: VerticalLayout { alignment: center; Icon { d: Icons.info-f; size: 14px; tint: Theme.error; } }
+                        Text {
+                            text: m.state != "" ? m.when + "  ·  " + m.state : m.when;
+                            color: m.failed ? Theme.error : Theme.on-surface-variant;
+                            font-family: Theme.body; font-size: 11px; font-weight: m.failed ? 600 : 400;
+                            wrap: word-wrap; horizontal-alignment: m.out ? right : left;
+                        }
+                        if m.failed: TouchArea { clicked => { Msg.retry(m.idx); } }
+                    }
+                }
+            }
+        }
+        if Msg.messages.length == 0 && !root.composing: Text {
+            x: 32px; y: 84px + 40px; width: th.width - 64px; horizontal-alignment: center; wrap: word-wrap;
+            text: "No messages yet. Say hello"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
+        }
+
+        // New message: pick a contact (or the number typed) to open the conversation
+        if root.composing: Rectangle {
+            y: 84px; height: th.height - 84px - th.bar-h;
+            background: Theme.surface;
+            pf := Flickable {
+                x: 16px; width: parent.width - 32px; height: parent.height;
+                content-height: (Msg.picks.length + (root.typed-number ? 1 : 0)) * 70px + 16px;
+                if root.typed-number: Rectangle {
+                    y: 0; height: 66px; width: pf.width; border-radius: 28px;
+                    background: nt.pressed ? Theme.container-highest : Theme.primary-container;
+                    Rectangle {
+                        x: 14px; width: 44px; height: 44px; border-radius: 22px; background: Theme.primary;
+                        Icon { d: Icons.message; size: 22px; tint: Theme.on-primary; }
+                    }
+                    Text { x: 72px; width: pf.width - 88px; overflow: elide; text: "Send to " + root.to-number; color: Theme.on-primary-container; font-family: Theme.body; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                    nt := TouchArea { clicked => { Msg.open-thread(root.to-number); root.composing = false; } }
+                }
+                for c[i] in Msg.picks: Rectangle {
+                    y: (i + (root.typed-number ? 1 : 0)) * 70px; height: 66px; width: pf.width;
+                    border-top-left-radius: i == 0 ? 28px : 6px;
+                    border-top-right-radius: i == 0 ? 28px : 6px;
+                    border-bottom-left-radius: i == Msg.picks.length - 1 ? 28px : 6px;
+                    border-bottom-right-radius: i == Msg.picks.length - 1 ? 28px : 6px;
+                    background: pt.pressed ? Theme.container-highest : Theme.container-high;
+                    Avatar { x: 14px; y: 11px; initial: c.initial; size: 44px; hue: i; }
+                    VerticalLayout {
+                        x: 72px; width: pf.width - 88px; alignment: center; spacing: 2px;
+                        Text { text: c.name; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; overflow: elide; }
+                        Text { text: c.number; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
+                    }
+                    pt := TouchArea { clicked => { Msg.open-thread(c.number); root.composing = false; } }
+                }
+            }
+            if Msg.picks.length == 0 && root.to-number == "": EmptyState {
+                icon: Icons.message; title: "No contacts yet"; hint: "Type a number in To";
+            }
+        }
+
+        // modem news or a failed send, above the composer
+        if Msg.status != "": Rectangle {
+            x: 12px; y: th.height - th.bar-h - 36px; width: th.width - 24px; height: 32px; border-radius: 16px;
+            background: Theme.secondary-container;
+            Text {
+                x: 14px; width: parent.width - 28px; height: parent.height; vertical-alignment: center; overflow: elide;
+                text: Msg.status; color: Theme.on-secondary-container; font-family: Theme.body; font-size: 12px;
+            }
+        }
+        Rectangle {
+            y: th.height - th.bar-h; height: th.bar-h; background: Theme.container;
+        }
+        // Composer: grows line by line as the text wraps
+        comp := Rectangle {
+            x: 12px; y: th.height - th.bar-h + 12px; width: th.width - 84px; height: th.comp-h;
+            border-radius: min(26px, self.height / 2); background: Theme.container-highest;
+            border-width: ci.has-focus ? 2px : 0px; border-color: Theme.primary;
+            animate height { duration: 120ms; }
+            clip: true;
+            if ci.text == "": Text {
+                x: 18px; y: 0; height: 52px; vertical-alignment: center;
+                text: "Message"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
+            }
+            ci := TextInput {
+                x: 18px; y: 14px; width: comp.width - 36px; height: comp.height - 28px;
+                single-line: false; wrap: word-wrap;
+                color: Theme.on-surface; font-family: Theme.body; font-size: 16px;
+                selection-background-color: Theme.primary.with-alpha(0.35);
+            }
+        }
+        RoundButton {
+            x: th.width - 64px; y: th.height - 64px; size: 52px;
+            icon: Icons.send-f; fill: ci.text != "" ? Theme.primary : Theme.container-high; tint: ci.text != "" ? Theme.on-primary : Theme.on-surface-variant; outlined: false;
+            clicked => {
+                if (ci.text != "") {
+                    if (root.composing) {
+                        if (root.to-number != "") {
+                            Msg.send(root.to-number, ci.text);
+                            root.to-number = "";
+                            root.composing = false;
+                            ci.text = "";
+                        }
+                    } else {
+                        Msg.send(Msg.open-number, ci.text);
+                        ci.text = "";
+                    }
+                }
+            }
+        }
+    }
+
+    // Delete a conversation: confirm first
+    if root.confirm-number != "": Rectangle {
+        background: Theme.scrim.with-alpha(0.5);
+        TouchArea { clicked => { root.confirm-number = ""; } }
+        dlg := Rectangle {
+            x: 24px; width: root.width - 48px; height: 56px + dt.preferred-height + 6px + ds.preferred-height + 20px + 40px + 20px; y: (root.height - self.height) / 2;
+            border-radius: 28px; background: Theme.container-high;
+            TouchArea { }
+            Icon { x: (dlg.width - 24px) / 2; y: 20px; d: Icons.trash; size: 24px; tint: Theme.error; }
+            dt := Text {
+                x: 24px; y: 56px; width: dlg.width - 48px; height: self.preferred-height; horizontal-alignment: center; wrap: word-wrap;
+                text: "Delete the conversation with " + root.confirm-name + "?";
+                color: Theme.on-surface; font-family: Theme.display; font-size: 20px; font-weight: 500;
+            }
+            ds := Text {
+                x: 24px; y: dt.y + dt.height + 6px; width: dlg.width - 48px; height: self.preferred-height; horizontal-alignment: center; wrap: word-wrap;
+                text: "All its messages go. This can't be undone"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
+            }
+            HorizontalLayout {
+                x: 20px; y: dlg.height - 60px; width: dlg.width - 40px; height: 40px; spacing: 8px; alignment: end;
+                PillButton { label: "Cancel"; clicked => { root.confirm-number = ""; } }
+                PillButton {
+                    label: "Delete"; danger: true;
+                    clicked => { Msg.delete-thread(root.confirm-number); root.confirm-number = ""; }
+                }
+            }
+        }
+    }
+}

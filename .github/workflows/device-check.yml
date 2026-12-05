@@ -1,0 +1,38 @@
+# A pull request that adds or changes a device folder: is it complete, and
+# does it touch anything else? Runs the PR's files without any secret.
+name: Device check
+on:
+  pull_request:
+    paths: ["devices/**"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: What the pull request changes
+        id: what
+        run: |
+          git diff --name-only "origin/${{ github.base_ref }}...HEAD" > /tmp/changed
+          cat /tmp/changed
+          dirs=$(grep '^devices/' /tmp/changed | cut -d/ -f2 | sort -u | tr '\n' ' ')
+          echo "devices=$dirs" >> "$GITHUB_OUTPUT"
+          # only device folders: such a pull request can go in by itself
+          if grep -qv '^devices/' /tmp/changed; then echo "only=no" >> "$GITHUB_OUTPUT"; else echo "only=yes" >> "$GITHUB_OUTPUT"; fi
+          if [ "$(echo $dirs | wc -w)" -ne 1 ]; then echo "one=no" >> "$GITHUB_OUTPUT"; else echo "one=yes" >> "$GITHUB_OUTPUT"; fi
+      - name: Device folder complete
+        run: |
+          for d in ${{ steps.what.outputs.devices }}; do
+            [ -d "devices/$d" ] && python3 tools/device_check.py "devices/$d"
+          done
+      - name: Summary
+        run: |
+          {
+            echo "### Device check"
+            echo "Devices: ${{ steps.what.outputs.devices }}"
+            echo "Only device files: ${{ steps.what.outputs.only }}, one device: ${{ steps.what.outputs.one }}"
+            echo
+            echo "A new device is added by the owner. Changes to a device already in Cheip OS, made by its maintainer and touching only its folder, go in by themselves."
+          } >> "$GITHUB_STEP_SUMMARY"
