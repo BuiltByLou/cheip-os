@@ -19,8 +19,11 @@ case "$CHEIP_ARCH" in
 	aarch64)
 		T=aarch64-alpine-linux-musl
 		RTARGET=aarch64-unknown-linux-musl
-		CPUFLAGS="-mcpu=cortex-a55"
-		RUSTCPU="-C target-cpu=cortex-a55"
+		# Default A55 emits v8.2 instructions (LSE atomics, dotprod):
+		# set CHEIP_CPU=cortex-a53 for ARMv8.0 cores like Kryo 260.
+		CPU=${CHEIP_CPU:-cortex-a55}
+		CPUFLAGS="-mcpu=$CPU"
+		RUSTCPU="-C target-cpu=$CPU"
 		;;
 	*) echo "CHEIP_ARCH must be armv7 or aarch64, not $CHEIP_ARCH" >&2; exit 1 ;;
 esac
