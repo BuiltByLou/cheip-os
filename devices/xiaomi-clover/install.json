@@ -1,0 +1,101 @@
+{
+  "_": "Install steps for the Xiaomi Mi Pad 4 (clover, SDA660, 8-inch). The bootloader starts the boot image directly; Cheip OS goes to userdata. Android is replaced.",
+  "methods": {
+    "fastboot": {
+      "name": {
+        "en": "Install to the internal memory (fastboot)",
+        "it": "Installa nella memoria interna (fastboot)"
+      },
+      "summary": {
+        "en": "Replaces Android. The boot image goes to boot, Cheip OS to the userdata partition. A vbmeta image without verification is written last.",
+        "it": "Sostituisce Android. L'immagine di boot va in boot, Cheip OS nella partizione userdata. Un'immagine vbmeta senza verifica viene scritta per ultima."
+      },
+      "requirements": {
+        "en": [
+          "Xiaomi Mi Pad 4 (sda660, clover, 8 inch). The Mi Pad 4 Plus (sdm660, clover plus) is a different device: its panel and backlight are not the same",
+          "The bootloader unlocked (fastboot getvar unlocked says yes)",
+          "A USB data cable and fastboot on the computer",
+          "Battery charged to at least 50%",
+          "A backup: everything on the tablet is erased"
+        ],
+        "it": [
+          "Xiaomi Mi Pad 4 (sda660, clover, 8 pollici). Il Mi Pad 4 Plus (sdm660, clover plus) e' un altro dispositivo: pannello e retroilluminazione non sono gli stessi",
+          "Bootloader sbloccato (fastboot getvar unlocked dice yes)",
+          "Un cavo USB dati e fastboot sul computer",
+          "Batteria carica almeno al 50%",
+          "Un backup: tutto quello che c'e' sul tablet viene cancellato"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Start fastboot",
+            "it": "Avvia fastboot"
+          },
+          "body": {
+            "en": "With the tablet off, hold Volume Down + Power until the fastboot screen appears, or run fastboot reboot bootloader from Android. Connect the cable and check with fastboot devices.",
+            "it": "A tablet spento, tieni premuti Volume Giu + Accensione finche' compare la schermata fastboot, oppure esegui fastboot reboot bootloader da Android. Collega il cavo e controlla con fastboot devices."
+          }
+        },
+        {
+          "title": {
+            "en": "Write the boot image",
+            "it": "Scrivi l'immagine di boot"
+          },
+          "body": {
+            "en": "fastboot flash boot boot.img",
+            "it": "fastboot flash boot boot.img"
+          }
+        },
+        {
+          "title": {
+            "en": "Write Cheip OS to userdata",
+            "it": "Scrivi Cheip OS in userdata"
+          },
+          "body": {
+            "en": "fastboot flash userdata xiaomi-clover.img, the combined install image (pmbootstrap install, without --split: this device uses the plain fastboot flasher). A few minutes over USB 2.0. Do not write to any other partition.",
+            "it": "fastboot flash userdata xiaomi-clover.img, l'immagine combinata (pmbootstrap install, senza --split: questo dispositivo usa il flasher fastboot semplice). Qualche minuto su USB 2.0. Non scrivere in nessun'altra partizione."
+          }
+        },
+        {
+          "title": {
+            "en": "Write vbmeta without verification",
+            "it": "Scrivi vbmeta senza verifica"
+          },
+          "body": {
+            "en": "avbtool make_vbmeta_image --flags 2 --padding_size 4096 --output vbmeta.img and then fastboot flash vbmeta vbmeta.img. Without this the bootloader refuses an unsigned boot image.",
+            "it": "avbtool make_vbmeta_image --flags 2 --padding_size 4096 --output vbmeta.img e poi fastboot flash vbmeta vbmeta.img. Senza questo il bootloader rifiuta un'immagine di boot non firmata."
+          }
+        },
+        {
+          "title": {
+            "en": "Restart",
+            "it": "Riavvia"
+          },
+          "body": {
+            "en": "fastboot reboot. The first start takes a few minutes (the rootfs grows to fill userdata).",
+            "it": "fastboot reboot. Il primo avvio richiede qualche minuto (il rootfs si espande fino a riempire userdata)."
+          }
+        }
+      ],
+      "flash": [
+        {
+          "partition": "boot",
+          "file": "boot.img"
+        },
+        {
+          "partition": "userdata",
+          "file": "xiaomi-clover.img"
+        },
+        {
+          "partition": "vbmeta",
+          "file": "vbmeta.img"
+        }
+      ],
+      "revert": {
+        "en": "Start fastboot (Volume Down + Power) and flash a stock MIUI or LineageOS build, including its own vbmeta, with fastboot.",
+        "it": "Avvia fastboot (Volume Giu + Accensione) e installa una build MIUI stock o LineageOS, con il suo vbmeta, via fastboot."
+      }
+    }
+  }
+}

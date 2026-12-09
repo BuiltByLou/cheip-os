@@ -1,0 +1,35 @@
+# Maintainer: BuiltByLou <BuiltByLou@users.noreply.github.com>
+pkgname=cheip-device-xiaomi-clover
+pkgver=0.1.3
+pkgrel=0
+pkgdesc="Cheip OS on the Xiaomi Mi Pad 4 (sda660, clover): screen backend"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell postmarketos-ui-cheip"
+install="$pkgname.post-install"
+source="shell.env"
+options="!check"
+
+# pmbootstrap installs the rootfs with "apk.static --root", which does not run
+# package post-install scripts, so nothing here may depend on the script:
+# the runlevel links and /var/lib/cheip/remote-off are package payload.
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+
+	# cheip-remote (cheip-shell start_pre) replaces the USB SSH server with a
+	# key-only dropbear for the "dev" user. The documented opt-out keeps the
+	# password sshd reachable on 172.16.42.1 when the UI does not come up.
+	install -Dm644 /dev/null "$pkgdir"/var/lib/cheip/remote-off
+
+	# The UI package adds these from its own post-install, which does not run
+	# on a pmbootstrap install: without them the tablet boots to a console.
+	# cheip-firmware is deliberately absent: it is for the Lumia's adsp.
+	for s in dbus networkmanager bluetooth modemmanager polkit acpid \
+		cheip-shell cheip-bootcheck cheip-usb; do
+		mkdir -p "$pkgdir"/etc/runlevels/default
+		ln -s "/etc/init.d/$s" "$pkgdir/etc/runlevels/default/$s"
+	done
+}
+
+sha512sums="4d1ede4f1d4e2716b38353fd5342e0f4f3aef72a7283f7872ad124bdb0ada2c3951507cf671c117b10d3a36193fd00b0d1264155dab33b24c47d7e63dd80eba0  shell.env"

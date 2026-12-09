@@ -1,0 +1,25 @@
+#!/bin/sh
+# cheip-firmware is for the Lumia: it stops the "adsp" remoteproc until its
+# Wi-Fi core is up. Nothing in it applies to SDM660.
+rc-update del cheip-firmware default >/dev/null 2>&1
+
+# The UI package's own post-install does this, but on a plain pmbootstrap
+# install the services were not in the default runlevel (09/12: only local,
+# sshd, swapfile, postmarketos-zram-swap, udev-postmount were there), so the
+# shell never started and the tablet booted to a console. Added here, with
+# "add" being a no-op when the link already exists.
+for s in dbus networkmanager bluetooth modemmanager polkit acpid \
+	cheip-shell cheip-bootcheck cheip-usb; do
+	[ -x "/etc/init.d/$s" ] && rc-update add "$s" default >/dev/null 2>&1
+done
+
+# Nothing to log in to on the panel: the shell owns it
+sed -i "s/^tty1::/#tty1::/" /etc/inittab 2>/dev/null
+
+# cheip-remote replaces the USB SSH server with a key-only dropbear for the
+# "dev" user, using the key shipped in cheip-shell. On this port we have no
+# access to that private key, so a boot leaves the tablet unreachable. Keep
+# the documented opt-out so the normal password sshd on 172.16.42.1 stays up.
+mkdir -p /var/lib/cheip
+touch /var/lib/cheip/remote-off
+exit 0
