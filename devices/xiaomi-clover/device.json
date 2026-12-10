@@ -9,13 +9,13 @@
     "Panel output on the msm driver (DPU, 1200x1920, backlight on the PM660L WLED)",
     "cheip-shell on boot: FemtoVG on the Adreno 512 (renderD128), 60 fps",
     "Wayland apps",
+    "Wi-Fi (WCN3990 on ath10k_snoc: scans 2.4/5 GHz, NetworkManager sees wlan0)",
     "USB networking and SSH (172.16.42.1)"
   ],
   "missing": [
-    "Wi-Fi (WLFW never leaves the mpss crash loop)",
-    "Modem (mpss: Task starvation in tds_l1/policyman, crash loop)",
     "Touch: the FT5x06 device is there, taps not yet confirmed on the panel",
-    "Audio, sensors, camera: not checked yet"
+    "Audio, sensors, camera: not checked yet",
+    "Cellular: none on this model (Wi-Fi only, mpss runs the modemnm image)"
   ],
   "install": "fastboot",
   "notes": "Snapdragon 660 (SDA660, 8-inch model), 4 GB RAM, Adreno 512, 1200x1920 8\" panel, 64 GB eMMC. postmarketOS device package device-xiaomi-clover, variant clover (DTB qcom/sda660-xiaomi-clover, BOE TV080WUM-NX2 panel with the novatek nt51021 controller, goodix touchscreen). The 10.1-inch Mi Pad 4 Plus is the cloverplus variant: it uses a BOE TV101WUM-NX0 panel and an LP8556 backlight on i2c, and its device tree does not bring the screen up here. Mainline DRM/KMS on msm: the Lumia *-mdp backends do not apply. Shell runs at SLINT_SCALE_FACTOR=2 (600x960 logical)."

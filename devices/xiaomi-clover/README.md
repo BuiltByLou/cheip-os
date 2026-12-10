@@ -82,17 +82,20 @@ brings up SSH on `172.16.42.1` (user `lou`), even when the shell fails.
 Works: boot, panel output on the msm driver at 1200×1920 with the PM660L
 WLED backlight, `cheip-shell` on boot with FemtoVG on the Adreno 512
 (`renderD128`) at 60 fps, a touchscreen device (FT5x06, taps not yet
-confirmed), Wayland apps, USB networking and SSH on `172.16.42.1`.
+confirmed), Wayland apps, Wi-Fi (WCN3990 on `ath10k_snoc`, scans 2.4 and
+5 GHz, NetworkManager sees `wlan0`), USB networking and SSH on
+`172.16.42.1`.
+
+The `mpss` crash loop that used to take Wi-Fi down was the clover-plus
+device tree: it names `modem.mdt` (the Plus modem, which wants IPA and
+mobile data), while the Wi-Fi-only Mi Pad 4 runs the `modemnm` image
+that this variant's device tree names. With the `sda660-xiaomi-clover`
+DTB the modem comes up once, stays up, and WLAN follows.
 
 Not working yet:
 
-- **Wi-Fi.** `ath10k_snoc` binds (`18800000.wifi`, WCN3990) and the QMI
-  log is clean, but the WLFW service never comes up: the modem
-  remoteproc crashes every ~18 s (`qcom-q6v5-mss ... fatal error
-  received: dog_hb.c:266:Task starvation: tds_l1/policyman`, then "MBA
-  booted without debug policy, loading mpss" again). The WLAN QMI path
-  runs through that Q6, so the crash loop takes Wi-Fi with it. Board
-  data and the 60-byte `firmware-5.bin` from `firmware-xiaomi-clover` are
-  in place; adding `wlanmdsp.mbn` from linux-firmware changed nothing,
-  which points at mpss, not ath10k.
+- Touch taps are unconfirmed, and `ath10k` logs "invalid MAC address;
+  choosing random": the per-device `wlan_mac.bin` is not read yet, so
+  the address changes on every boot.
 - Audio, sensors and camera are untested.
+
