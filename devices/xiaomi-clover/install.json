@@ -12,14 +12,14 @@
       },
       "requirements": {
         "en": [
-          "Xiaomi Mi Pad 4 (sda660, clover, 8 inch). The Mi Pad 4 Plus (sdm660, clover plus) is a different device: its panel and backlight are not the same",
+          "Xiaomi Mi Pad 4 (sda660, clover, 8 inch, Wi-Fi model)",
           "The bootloader unlocked (fastboot getvar unlocked says yes)",
           "A USB data cable and fastboot on the computer",
           "Battery charged to at least 50%",
           "A backup: everything on the tablet is erased"
         ],
         "it": [
-          "Xiaomi Mi Pad 4 (sda660, clover, 8 pollici). Il Mi Pad 4 Plus (sdm660, clover plus) e' un altro dispositivo: pannello e retroilluminazione non sono gli stessi",
+          "Xiaomi Mi Pad 4 (sda660, clover, 8 pollici, modello Wi-Fi)",
           "Bootloader sbloccato (fastboot getvar unlocked dice yes)",
           "Un cavo USB dati e fastboot sul computer",
           "Batteria carica almeno al 50%",

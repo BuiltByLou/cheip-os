@@ -7,11 +7,9 @@ SDA660 (Snapdragon 660), 4 GB RAM, Adreno 512, 1200×1920 8" panel,
 nt51021 controller, FT5x06 touchscreen), with no patches here. The stock
 bootloader starts the boot image directly.
 
-The 10.1" Mi Pad 4 Plus is the same postmarketOS device package but the
-`cloverplus` variant: it has a BOE TV101WUM-NX0 panel and an LP8556
-backlight on i2c. Flashing the Plus device tree (`sdm660-xiaomi-clover-plus`)
-on the 8" tablet leaves the screen black: the panel never probes because the
-backlight chip it waits for is not on the board.
+The tablet is the Wi-Fi model: 8-inch panel, no cellular modem, so the
+port uses the `clover` kernel variant and the `qcom/sda660-xiaomi-clover`
+device tree only. The stock bootloader starts the boot image directly.
 
 Status: `port`. It boots to the shell and the basics work. It is tested
 on one tablet only (12/2026).
@@ -86,11 +84,10 @@ confirmed), Wayland apps, Wi-Fi (WCN3990 on `ath10k_snoc`, scans 2.4 and
 5 GHz, NetworkManager sees `wlan0`), USB networking and SSH on
 `172.16.42.1`.
 
-The `mpss` crash loop that used to take Wi-Fi down was the clover-plus
-device tree: it names `modem.mdt` (the Plus modem, which wants IPA and
-mobile data), while the Wi-Fi-only Mi Pad 4 runs the `modemnm` image
-that this variant's device tree names. With the `sda660-xiaomi-clover`
-DTB the modem comes up once, stays up, and WLAN follows.
+The `mpss` crash loop that used to take Wi-Fi down was the wrong modem
+image: the Wi-Fi model runs `modemnm.mdt`, which is what this device tree
+names. With the clover DTB the modem comes up once, stays up, and WLAN
+follows.
 
 Not working yet:
 
